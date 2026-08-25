@@ -17,3 +17,8 @@ gradio>=4.44
 #   voir README pour les roues ROCm officielles (RX 9070/9060, 7900 XTX, Ryzen AI)
 
 # Remix génératif — voir install_remix.bat, ou le notebook Colab.
+# ACE-Step réclame diffusers>=0.33.0 sans plafond ; les versions récentes de
+# diffusers embarquent un module (attention_dispatch) qui suppose une API
+# torch._library.custom_ops absente de torch 2.4.1 (celui imposé par
+# torch-directml). install_remix.bat épingle donc diffusers==0.33.0 après
+# l'installation d'ACE-Step.

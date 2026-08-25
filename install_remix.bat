@@ -66,6 +66,14 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM ACE-Step demande diffusers>=0.33.0 sans plafond : pip prend la derniere,
+REM qui embarque un module (attention_dispatch) exigeant une API torch plus
+REM recente que le torch 2.4.1 impose par torch-directml. On repasse donc a
+REM la version que ACE-Step visait a l'origine.
+echo.
+echo  Fixation de diffusers en version compatible ...
+pip install diffusers==0.33.0
+
 echo.
 python cli.py hardware
 
