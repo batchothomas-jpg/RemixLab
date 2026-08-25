@@ -14,6 +14,9 @@ usage ponctuel.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import tempfile
 from dataclasses import dataclass
 
 import numpy as np
@@ -87,6 +90,37 @@ def is_available() -> bool:
 _MODEL_CACHE: dict[str, object] = {}
 
 
+class _WorkerCrashed(RuntimeError):
+    """Le sous-processus de calcul isolé s'est arrêté anormalement."""
+
+
+def _apply_model_isolated(model: str, tensor, device_kind: str,
+                          shifts: int, overlap: float):
+    """Lance apply_model() dans un sous-processus et récupère son résultat.
+
+    DirectML signale un opérateur manquant (ex. ComplexFloat, utilisé par la
+    FFT interne de htdemucs) par un log fatal qui appelle abort() côté C++ :
+    ça tue le process net, sans exception Python à intercepter. En isolant
+    l'essai dans un sous-processus, un crash de ce genre ne fait tomber que
+    lui — le process appelant reste sain et peut retenter sur CPU.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        in_path = os.path.join(tmp, "in.npy")
+        out_path = os.path.join(tmp, "out.npy")
+        np.save(in_path, tensor.numpy())
+
+        result = subprocess.run([
+            sys.executable, "-m", "remixlab.separate", "--worker",
+            in_path, out_path, model, device_kind, str(shifts), str(overlap),
+        ])
+
+        if result.returncode != 0 or not os.path.exists(out_path):
+            raise _WorkerCrashed(f"code de sortie {result.returncode}")
+
+        import torch
+        return torch.from_numpy(np.load(out_path))
+
+
 def separate(source: str | Audio, model: str = "htdemucs",
              device: str = "auto", shifts: int = 0,
              overlap: float = 0.25, progress: bool = True) -> Stems:
@@ -130,23 +164,33 @@ def separate(source: str | Audio, model: str = "htdemucs",
     tensor = (tensor - mean) / std
 
     target = info.torch_device
-    try:
-        net.to(target)
-        sources = apply_model(
-            net, tensor.to(target), device=target,
-            shifts=shifts, split=True, overlap=overlap, progress=progress,
-        )
-    except Exception as exc:
-        if info.kind == "cpu":
-            raise
-        # DirectML en particulier peut manquer un opérateur : plutôt que
-        # d'échouer, on refait le calcul sur CPU.
-        print(f"[separate] {info.kind} a échoué ({type(exc).__name__}), "
-              f"reprise sur CPU.")
-        net.to("cpu")
-        sources = apply_model(net, tensor.to("cpu"), device="cpu",
-                              shifts=shifts, split=True, overlap=overlap,
-                              progress=progress)
+    if info.kind == "directml":
+        # Isolé dans un sous-processus : voir _apply_model_isolated pour le
+        # pourquoi (abort natif hors de portée d'un except Python).
+        try:
+            sources = _apply_model_isolated(model, tensor, info.kind, shifts, overlap)
+        except _WorkerCrashed as exc:
+            print(f"[separate] directml a planté ({exc}), reprise sur CPU.")
+            net.to("cpu")
+            sources = apply_model(net, tensor.to("cpu"), device="cpu",
+                                  shifts=shifts, split=True, overlap=overlap,
+                                  progress=progress)
+    else:
+        try:
+            net.to(target)
+            sources = apply_model(
+                net, tensor.to(target), device=target,
+                shifts=shifts, split=True, overlap=overlap, progress=progress,
+            )
+        except Exception as exc:
+            if info.kind == "cpu":
+                raise
+            print(f"[separate] {info.kind} a échoué ({type(exc).__name__}), "
+                  f"reprise sur CPU.")
+            net.to("cpu")
+            sources = apply_model(net, tensor.to("cpu"), device="cpu",
+                                  shifts=shifts, split=True, overlap=overlap,
+                                  progress=progress)
 
     sources = (sources * std + mean).squeeze(0).cpu().numpy()
 
@@ -162,3 +206,34 @@ def separate(source: str | Audio, model: str = "htdemucs",
         vocals=out.get("vocals", silent),
         model=model,
     )
+
+
+def _worker_main(argv: list[str]) -> int:
+    """Point d'entrée du sous-processus isolé, voir _apply_model_isolated.
+
+    Invoqué en interne via `python -m remixlab.separate --worker ...` — pas
+    une commande destinée à l'utilisateur.
+    """
+    in_path, out_path, model, device_kind, shifts, overlap = argv
+
+    import torch
+    from demucs.apply import apply_model
+    from demucs.pretrained import get_model
+
+    tensor = torch.from_numpy(np.load(in_path))
+    info = pick(device_kind)
+    net = get_model(model)
+    net.eval()
+    net.to(info.torch_device)
+
+    sources = apply_model(
+        net, tensor.to(info.torch_device), device=info.torch_device,
+        shifts=int(shifts), split=True, overlap=float(overlap), progress=True,
+    )
+    np.save(out_path, sources.cpu().numpy())
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--worker":
+        raise SystemExit(_worker_main(sys.argv[2:]))

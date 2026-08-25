@@ -91,16 +91,26 @@ C'est le point qui demande une explication, parce que le monde de l'IA est
 | Analyse | CPU | 5-10 s par morceau |
 | Réarrangement, tempo, tonalité | CPU | quelques secondes |
 | Effets et presets | CPU | quasi instantané |
-| Séparation de stems | Radeon via DirectML, sinon CPU | ~1 min par minute d'audio |
+| Séparation de stems | CPU (DirectML tenté, retombe dessus automatiquement) | ~1 min par minute d'audio |
 | **Remix génératif** | **CPU seulement** | **5-15 min par minute d'audio** |
 
-Les quatre premières lignes ne posent aucun problème : c'est du traitement du
+Les trois premières lignes ne posent aucun problème : c'est du traitement du
 signal, ton processeur les fait sans effort.
 
-La dernière est le seul vrai obstacle. ACE-Step ne sait parler qu'à CUDA
-(NVIDIA), à Metal (Apple) ou au processeur. DirectML, la couche qui permet
-d'utiliser une Radeon sous Windows, ne couvre pas tous les opérateurs dont un
-modèle de diffusion a besoin.
+Les deux dernières tournent en pratique sur CPU. Pour les stems, RemixLab
+essaie d'abord DirectML, mais htdemucs (le modèle par défaut) utilise en
+interne une FFT qui produit des nombres complexes, un type que DirectML ne
+sait pas traiter — l'essai est isolé dans un sous-processus, qui s'arrête
+proprement dès que l'opérateur manque, et RemixLab refait alors le calcul sur
+CPU sans rien te demander. Rien à faire de ton côté : `python cli.py stems`
+fonctionne, juste sans accélération GPU sur cette carte.
+
+Le remix génératif est le seul vrai obstacle. ACE-Step ne sait parler qu'à
+CUDA (NVIDIA), à Metal (Apple) ou au processeur. DirectML, la couche qui
+permet d'utiliser une Radeon sous Windows, ne couvre pas tous les opérateurs
+dont un modèle de diffusion a besoin — et contrairement à Demucs, il n'y a
+pas de repli automatique possible : le calcul se fait entièrement sur CPU
+(ou sur Colab, voir plus bas).
 
 **Deux solutions, et la seconde est de loin la plus confortable :**
 
